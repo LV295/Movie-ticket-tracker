@@ -1,18 +1,24 @@
-name: 15-Minute Ticket Tracker
+name: Continuous 15-Min Ticket Tracker
 
 on:
-  workflow_dispatch:
+  schedule:
+    - cron: '*/15 * * * *' # Runs automatically every 15 minutes, 24/7
+  workflow_dispatch:       # Also lets you click "Run workflow" manually anytime
+
+concurrency:
+  group: ticket-tracker
+  cancel-in-progress: true
 
 jobs:
   track:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Run 15-minute check
+      - name: Check Rakki Cinemas
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
         run: python tracker.py
