@@ -1,8 +1,7 @@
 import os
-import time
 import urllib.request
 
-# Pre-configured for Avengers: Doomsday at Rakki Cinemas, Kelambakkam (Dec 17, 2026)
+# Tracks Avengers: Doomsday at Rakki Cinemas, Kelambakkam (Dec 17, 2026)
 TRACK_URL = "https://in.bookmyshow.com/cinemas/chennai/rakki-cinemas-omr-kelambakkam/buytickets/RAKK/20261217"
 MOVIE_KEYWORD = "Doomsday"
 
@@ -22,24 +21,15 @@ def ring_phone(message):
     )
     urllib.request.urlopen(req, timeout=15)
 
-start_time = time.time()
-MAX_SECONDS = 15 * 60  # Runs continuously for 15 minutes (900 seconds)
+print("Checking Rakki Cinemas, Kelambakkam for Avengers: Doomsday...")
+try:
+    req = urllib.request.Request(READER_URL, headers={"User-Agent": "Mozilla/5.0"})
+    page_text = urllib.request.urlopen(req, timeout=25).read().decode("utf-8", errors="ignore")
 
-print("Starting 15-minute watch for Avengers: Doomsday at Rakki Cinemas, Kelambakkam...")
-while time.time() - start_time < MAX_SECONDS:
-    try:
-        req = urllib.request.Request(READER_URL, headers={"User-Agent": "Mozilla/5.0"})
-        page_text = urllib.request.urlopen(req, timeout=25).read().decode("utf-8", errors="ignore")
-
-        if MOVIE_KEYWORD.lower() in page_text.lower():
-            print("Match found! Ringing phone...")
-            ring_phone("Avengers: Doomsday tickets are LIVE at Rakki Cinemas, Kelambakkam! Tap to book.")
-            break
-        else:
-            print("Not listed at Rakki Cinemas yet. Checking again in 45 seconds...")
-    except Exception as e:
-        print(f"Temporary check error: {e}")
-
-    time.sleep(45)
-
-print("15-minute session finished.")
+    if MOVIE_KEYWORD.lower() in page_text.lower():
+        print("MATCH FOUND! Ringing phone now...")
+        ring_phone("Avengers: Doomsday tickets are LIVE at Rakki Cinemas, Kelambakkam! Tap to book.")
+    else:
+        print("Not open yet. Will check again in 15 minutes.")
+except Exception as e:
+    print(f"Check error (will retry next cycle): {e}")
