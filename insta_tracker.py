@@ -1,12 +1,14 @@
+import json
 import os
 import re
 import urllib.request
 
-# Tracks @rakkicinemas public posts via mirror + Jina Reader
 INSTA_HANDLE = "rakkicinemas"
-MIRROR_URL = f"https://r.jina.ai/https://imginn.com/{INSTA_HANDLE}/"
-INSTAGRAM_PROFILE = f"https://www.instagram.com/{INSTA_HANDLE}/"
-STATE_FILE = "last_post.txt"
+SOURCES = [
+    f"https://r.jina.ai/https://www.instagram.com/{INSTA_HANDLE}/",
+    f"https://r.jina.ai/https://imginn.com/{INSTA_HANDLE}/",
+]
+STATE_FILE = "seen_posts.json"
 NTFY_TOPIC = os.environ["NTFY_TOPIC"]
 
 def ring_phone(message, link):
@@ -22,37 +24,46 @@ def ring_phone(message, link):
     )
     urllib.request.urlopen(req, timeout=15)
 
-print(f"Checking @{INSTA_HANDLE} for new Instagram posts...")
-try:
-    req = urllib.request.Request(MIRROR_URL, headers={"User-Agent": "Mozilla/5.0"})
-    page_text = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", errors="ignore")
+def fetch_post_ids():
+    for url in SOURCES:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            text = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", errors="ignore")
+            # Match both standard posts (/p/) and Reels (/reel/)
+            matches = re.findall(r"/(p|reel)/([A-Za-z0-9_-]+)/", text)
+            # Deduplicate while preserving order
+            unique_posts = list(dict.fromkeys([f"{kind}/{code}" for kind, code in matches]))
+            if unique_posts:
+                print(f"Loaded {len(unique_posts)} posts/reels from {url}")
+                return unique_posts
+        except Exception as e:
+            print(f"Source failed ({url}): {e}")
+    return []
 
-    # Find all post shortcodes (e.g. /p/ABC123xyz/) on the profile page
-    posts = re.findall(r"/p/([A-Za-z0-9_-]+)/", page_text)
-    if not posts:
-        print("Could not read posts right now (mirror busy). Will retry next cycle.")
-        exit(0)
+current_posts = fetch_post_ids()
+if not current_posts:
+    print("All Instagram sources blocked/unavailable this cycle. Will retry next run.")
+    exit(0)
 
-    latest_post = posts[0]
-    post_url = f"https://www.instagram.com/p/{latest_post}/"
+seen_posts = []
+if os.path.exists(STATE_FILE):
+    with open(STATE_FILE, "r") as f:
+        seen_posts = json.load(f)
 
-    previous_post = ""
-    if os.path.exists(STATE_FILE):
-        with open(STATE_FILE, "r") as f:
-            previous_post = f.read().strip()
-
-    if previous_post == "":
-        # First-ever run: save current latest post as baseline without ringing
-        print(f"Baseline saved: {latest_post}. Will alert when a newer post appears.")
+if not seen_posts:
+    print(f"Baseline saved with {len(current_posts)} existing posts/reels.")
+    with open(STATE_FILE, "w") as f:
+        json.dump(current_posts, f)
+else:
+    new_items = [p for p in current_posts if p not in seen_posts]
+    if new_items:
+        newest = new_items[0]
+        post_url = f"https://www.instagram.com/{newest}/"
+        print(f"NEW CONTENT DETECTED ({len(new_items)} new): {newest}! Ringing phone...")
+        ring_phone(f"Rakki Cinemas posted {len(new_items)} new post(s) on Instagram! Tap to view.", post_url)
+        # Keep the union of old + new IDs so pinned/unpinned shifts never re-trigger
+        updated_seen = list(dict.fromkeys(new_items + seen_posts))[:50]
         with open(STATE_FILE, "w") as f:
-            f.write(latest_post)
-    elif latest_post != previous_post:
-        print(f"NEW POST DETECTED: {latest_post}! Ringing phone...")
-        ring_phone("Rakki Cinemas just posted on Instagram! Tap to view post.", post_url)
-        with open(STATE_FILE, "w") as f:
-            f.write(latest_post)
+            json.dump(updated_seen, f)
     else:
-        print(f"No new posts yet (latest is still {latest_post}).")
-
-except Exception as e:
-    print(f"Check error (will retry next cycle): {e}")
+        print("No new posts or reels since last check.")
