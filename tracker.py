@@ -36,6 +36,12 @@ def fetch_page(target_url):
     return urllib.request.urlopen(req, timeout=25).read().decode("utf-8", errors="ignore")
 
 
+def get_markdown_body(full_page):
+    marker = "Markdown Content:"
+    idx = full_page.find(marker)
+    return full_page[idx + len(marker) :] if idx != -1 else full_page
+
+
 def strip_bookmyshow_footer(text):
     lower_text = text.lower()
     footer_markers = [
@@ -54,24 +60,18 @@ def strip_bookmyshow_footer(text):
     return text
 
 
-def url_source_matches_date(full_page, target_date):
-    for line in full_page.splitlines()[:10]:
-        if line.lower().startswith("url source:"):
-            return target_date in line
-    return True
-
-
 # ---------------------------------------------------------
 # 1. EXISTING LOGIC: Avengers: Doomsday (Dec 17, 2026)
 # ---------------------------------------------------------
 print("Checking Rakki Cinemas for Avengers: Doomsday (Dec 17, 2026)...")
+doomsday_body = ""
 try:
     full_page = fetch_page(DOOMSDAY_URL)
-    showtimes_only = strip_bookmyshow_footer(full_page)
-    idx = showtimes_only.lower().find("doomsday")
+    doomsday_body = strip_bookmyshow_footer(get_markdown_body(full_page))
+    idx = doomsday_body.lower().find("doomsday")
 
     if idx != -1:
-        snippet = showtimes_only[max(0, idx - 60) : idx + 120].replace("\n", " ")
+        snippet = doomsday_body[max(0, idx - 60) : idx + 120].replace("\n", " ")
         print(f"DOOMSDAY MATCH FOUND! Snippet: {snippet}")
         ring_phone(
             "DOOMSDAY TICKETS OPEN!",
@@ -93,15 +93,18 @@ else:
     print("Checking Rakki Cinemas for Ramayana (Monday, Dec 7, 2026)...")
     try:
         full_page = fetch_page(RAMAYANA_URL)
-        showtimes_only = strip_bookmyshow_footer(full_page)
+        ramayana_body = strip_bookmyshow_footer(get_markdown_body(full_page))
 
-        # Verify BookMyShow actually loaded Mon Dec 7 (not falling back to today's schedule)
-        date_is_open = url_source_matches_date(full_page, "20261207") and bool(
-            re.search(r"mon[\s\W]*0?7[\s\W]*dec", showtimes_only, re.IGNORECASE)
+        # Check for actual clickable date links inside the page body (ignoring Jina's URL header)
+        live_date_links = sorted(
+            set(re.findall(r"/rakk/(\d{8})", (doomsday_body + "\n" + ramayana_body).lower()))
         )
-        movie_listed = "ramayana" in showtimes_only.lower()
+        print(f"Live clickable dates found on Rakki Cinemas: {live_date_links}")
 
-        if date_is_open and movie_listed:
+        dec7_is_live = "20261207" in live_date_links
+        movie_listed = "ramayana" in ramayana_body.lower()
+
+        if dec7_is_live and movie_listed:
             print("RAMAYANA DEC 7 MATCH FOUND! Ringing phone and disabling this check permanently...")
             ring_phone(
                 "RAMAYANA DEC 7 TICKETS OPEN!",
@@ -112,7 +115,7 @@ else:
                 f.write("found\n")
         else:
             print(
-                f"Ramayana not open for Mon Dec 7 yet (date_is_open={date_is_open}, movie_listed={movie_listed})."
+                f"Ramayana not open for Mon Dec 7 yet (dec7_is_live={dec7_is_live}, movie_listed={movie_listed})."
             )
     except Exception as e:
         print(f"Ramayana check error (will retry next cycle): {e}")
