@@ -1,25 +1,40 @@
 import os
+import re
 import urllib.request
 
-# Tracks Avengers: Doomsday at Rakki Cinemas, Kelambakkam (Dec 17, 2026)
-TRACK_URL = "https://in.bookmyshow.com/cinemas/chennai/rakki-cinemas-omr-kelambakkam/buytickets/RAKK/20261217"
-MOVIE_KEYWORD = "doomsday"
-
 NTFY_TOPIC = os.environ["NTFY_TOPIC"]
-READER_URL = f"https://r.jina.ai/{TRACK_URL}"
+JINA_API_KEY = os.environ["JINA_API_KEY"]
 
-def ring_phone(message):
+DOOMSDAY_URL = "https://in.bookmyshow.com/cinemas/chennai/rakki-cinemas-omr-kelambakkam/buytickets/RAKK/20261217"
+RAMAYANA_URL = "https://in.bookmyshow.com/cinemas/chennai/rakki-cinemas-omr-kelambakkam/buytickets/RAKK/20261207"
+RAMAYANA_DONE_FILE = "ramayana_done.txt"
+
+
+def ring_phone(title, message, link):
     req = urllib.request.Request(
         f"https://ntfy.sh/{NTFY_TOPIC}",
         data=message.encode("utf-8"),
         headers={
-            "Title": "DOOMSDAY TICKETS OPEN!",
+            "Title": title,
             "Priority": "urgent",
             "Tags": "rotating_light,ticket",
-            "Click": TRACK_URL,
+            "Click": link,
         },
     )
     urllib.request.urlopen(req, timeout=15)
+
+
+def fetch_page(target_url):
+    reader_url = f"https://r.jina.ai/{target_url}"
+    req = urllib.request.Request(
+        reader_url,
+        headers={
+            "Authorization": f"Bearer {JINA_API_KEY}",
+            "User-Agent": "Mozilla/5.0",
+        },
+    )
+    return urllib.request.urlopen(req, timeout=25).read().decode("utf-8", errors="ignore")
+
 
 def strip_bookmyshow_footer(text):
     lower_text = text.lower()
@@ -38,18 +53,66 @@ def strip_bookmyshow_footer(text):
         return text[: min(cut_positions)]
     return text
 
-print("Checking Rakki Cinemas, Kelambakkam for Avengers: Doomsday...")
+
+def url_source_matches_date(full_page, target_date):
+    for line in full_page.splitlines()[:10]:
+        if line.lower().startswith("url source:"):
+            return target_date in line
+    return True
+
+
+# ---------------------------------------------------------
+# 1. EXISTING LOGIC: Avengers: Doomsday (Dec 17, 2026)
+# ---------------------------------------------------------
+print("Checking Rakki Cinemas for Avengers: Doomsday (Dec 17, 2026)...")
 try:
-    req = urllib.request.Request(READER_URL, headers={"User-Agent": "Mozilla/5.0"})
-    full_page = urllib.request.urlopen(req, timeout=25).read().decode("utf-8", errors="ignore")
-
-    # Ignore the bottom footer links and only inspect the actual theater showtimes section
+    full_page = fetch_page(DOOMSDAY_URL)
     showtimes_only = strip_bookmyshow_footer(full_page)
+    idx = showtimes_only.lower().find("doomsday")
 
-    if MOVIE_KEYWORD in showtimes_only.lower():
-        print("REAL MATCH FOUND in Rakki Cinemas showtimes! Ringing phone...")
-        ring_phone("Avengers: Doomsday tickets are LIVE at Rakki Cinemas, Kelambakkam! Tap to book.")
+    if idx != -1:
+        snippet = showtimes_only[max(0, idx - 60) : idx + 120].replace("\n", " ")
+        print(f"DOOMSDAY MATCH FOUND! Snippet: {snippet}")
+        ring_phone(
+            "DOOMSDAY TICKETS OPEN!",
+            "Avengers: Doomsday tickets are LIVE at Rakki Cinemas, Kelambakkam (Dec 17)! Tap to book.",
+            DOOMSDAY_URL,
+        )
     else:
-        print("Not open at Rakki Cinemas yet (footer ignored). Will check again in 15 minutes.")
+        print("Doomsday not open at Rakki Cinemas yet (footer ignored).")
 except Exception as e:
-    print(f"Check error (will retry next cycle): {e}")
+    print(f"Doomsday check error (will retry next cycle): {e}")
+
+
+# ---------------------------------------------------------
+# 2. NEW ONE-TIME LOGIC: Ramayana (Monday, Dec 7, 2026)
+# ---------------------------------------------------------
+if os.path.exists(RAMAYANA_DONE_FILE):
+    print("Ramayana (Dec 7) was already found previously — skipping permanently.")
+else:
+    print("Checking Rakki Cinemas for Ramayana (Monday, Dec 7, 2026)...")
+    try:
+        full_page = fetch_page(RAMAYANA_URL)
+        showtimes_only = strip_bookmyshow_footer(full_page)
+
+        # Verify BookMyShow actually loaded Mon Dec 7 (not falling back to today's schedule)
+        date_is_open = url_source_matches_date(full_page, "20261207") and bool(
+            re.search(r"mon[\s\W]*0?7[\s\W]*dec", showtimes_only, re.IGNORECASE)
+        )
+        movie_listed = "ramayana" in showtimes_only.lower()
+
+        if date_is_open and movie_listed:
+            print("RAMAYANA DEC 7 MATCH FOUND! Ringing phone and disabling this check permanently...")
+            ring_phone(
+                "RAMAYANA DEC 7 TICKETS OPEN!",
+                "Ramayana tickets for Monday, Dec 7 are LIVE at Rakki Cinemas, Kelambakkam! Tap to book.",
+                RAMAYANA_URL,
+            )
+            with open(RAMAYANA_DONE_FILE, "w") as f:
+                f.write("found\n")
+        else:
+            print(
+                f"Ramayana not open for Mon Dec 7 yet (date_is_open={date_is_open}, movie_listed={movie_listed})."
+            )
+    except Exception as e:
+        print(f"Ramayana check error (will retry next cycle): {e}")
