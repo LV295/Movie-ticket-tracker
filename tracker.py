@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 import re
 import urllib.request
@@ -6,25 +6,22 @@ import urllib.request
 NTFY_TOPIC = os.environ["NTFY_TOPIC"]
 JINA_API_KEY = os.environ["JINA_API_KEY"]
 
-# 1. Avengers: Doomsday (Dec 17, 2026) — Rakki + PVR Heritage RSL
-DOOMSDAY_THEATERS = [
-    (
-        "Rakki Cinemas, Kelambakkam",
-        "https://in.bookmyshow.com/cinemas/chennai/rakki-cinemas-omr-kelambakkam/buytickets/RAKK/20261217",
-    ),
-    (
-        "PVR Heritage RSL, ECR",
-        "https://in.bookmyshow.com/cinemas/chennai/pvr-heritage-rsl-ecr-chennai/buytickets/PVHR/20261217",
-    ),
-]
+# Current time in IST (UTC+5:30)
+IST = timezone(timedelta(hours=5, minutes=30))
+now_ist = datetime.now(IST)
 
-# 2. One-time check: Ramayana (Monday, Dec 7, 2026)
+# Schedule windows (IST)
+RAKKI_DOOMSDAY_START = datetime(2026, 12, 8, 9, 0, tzinfo=IST)
+IS_PVR_THIRTY_SLOT = 28 <= now_ist.minute < 43
+
+# URLs & Patterns
+RAKKI_DOOMSDAY_URL = "https://in.bookmyshow.com/cinemas/chennai/rakki-cinemas-omr-kelambakkam/buytickets/RAKK/20261217"
+PVR_HERITAGE_DOOMSDAY_URL = "https://in.bookmyshow.com/cinemas/chennai/pvr-heritage-rsl-ecr-chennai/buytickets/PVHR/20261217"
+PVR_CHENNAI_LIST_URL = "https://in.bookmyshow.com/cinemas-list/pvr/chennai/pvr"
+NEW_PXL_PATTERN = r"\bxb\b|xb\s*mall|padmavath[iy]"
+
 RAMAYANA_URL = "https://in.bookmyshow.com/cinemas/chennai/rakki-cinemas-omr-kelambakkam/buytickets/RAKK/20261207"
 RAMAYANA_DONE_FILE = "ramayana_done.txt"
-
-# 3. Unlisted new P[XL] theater watcher (PVR P[XL] at XB Mall, Velachery)
-PVR_CHENNAI_LIST_URL = "https://in.bookmyshow.com/cinemas-list/pvr/chennai/pvr"
-NEW_PXL_PATTERN = r"\bxb\b|xb\s*mall|padmavathy"
 
 
 def ring_phone(title, message, link):
@@ -84,10 +81,7 @@ def strip_bookmyshow_footer(text, extra_markers=None):
     return text
 
 
-# ---------------------------------------------------------
-# 1. AVENGERS: DOOMSDAY (Dec 17, 2026) — Rakki + PVR Heritage RSL
-# ---------------------------------------------------------
-for theater_name, theater_url in DOOMSDAY_THEATERS:
+def check_doomsday_theater(theater_name, theater_url):
     print(f"Checking {theater_name} for Avengers: Doomsday (Dec 17, 2026)...")
     try:
         full_page = fetch_page(theater_url, keep_links=False)
@@ -108,10 +102,24 @@ for theater_name, theater_url in DOOMSDAY_THEATERS:
         print(f"Doomsday check error for {theater_name} (will retry next cycle): {e}")
 
 
+print(f"Run started at: {now_ist.strftime('%Y-%m-%d %I:%M:%S %p IST')}")
+
+
 # ---------------------------------------------------------
-# 2. NEW UNLISTED PVR P[XL] WATCHER — Runs once per hour to save tokens
+# 1. RAKKI CINEMAS — Avengers: Doomsday (Starts Dec 8, 9:00 AM IST)
 # ---------------------------------------------------------
-if datetime.now(timezone.utc).minute < 15:
+if now_ist >= RAKKI_DOOMSDAY_START:
+    check_doomsday_theater("Rakki Cinemas, Kelambakkam", RAKKI_DOOMSDAY_URL)
+else:
+    print("Skipping Rakki Cinemas Doomsday check (starts Dec 8 at 9:00 AM IST).")
+
+
+# ---------------------------------------------------------
+# 2. BOTH PVRs — Hourly on the :30 IST slot (10:30, 11:30, etc.)
+# ---------------------------------------------------------
+if IS_PVR_THIRTY_SLOT:
+    check_doomsday_theater("PVR Heritage RSL, ECR", PVR_HERITAGE_DOOMSDAY_URL)
+
     print("Checking BookMyShow Chennai PVR list for new P[XL] theater (XB Mall, Velachery)...")
     try:
         full_page = fetch_page(PVR_CHENNAI_LIST_URL, keep_links=False)
@@ -133,11 +141,11 @@ if datetime.now(timezone.utc).minute < 15:
     except Exception as e:
         print(f"New PVR P[XL] check error (will retry next cycle): {e}")
 else:
-    print("Skipping PVR P[XL] directory check this cycle (runs once per hour to save tokens).")
+    print(f"Skipping both PVR checks (runs hourly on :30 IST; current minute is :{now_ist.minute:02d}).")
 
 
 # ---------------------------------------------------------
-# 3. ONE-TIME CHECK: Ramayana (Monday, Dec 7, 2026) — Rakki Cinemas
+# 3. RAKKI CINEMAS — Ramayana One-Time Check (Monday, Dec 7, 2026)
 # ---------------------------------------------------------
 if os.path.exists(RAMAYANA_DONE_FILE):
     print("Ramayana (Dec 7) was already found previously — skipping permanently.")
