@@ -7,18 +7,28 @@ import urllib.request
 NTFY_TOPIC = os.environ["NTFY_TOPIC"]
 JINA_API_KEY = os.environ["JINA_API_KEY"]
 
+github_repo = os.environ.get("GITHUB_REPOSITORY", "")
+ACTIONS_URL = f"https://github.com/{github_repo}/actions" if github_repo else "https://github.com"
+
 # Current time in IST (UTC+5:30)
 IST = timezone(timedelta(hours=5, minutes=30))
 now_ist = datetime.now(IST)
 
 # Schedule windows (IST)
 RAKKI_DOOMSDAY_START = datetime(2026, 12, 8, 9, 0, tzinfo=IST)
-IS_HOURLY_SLOT = now_ist.minute < 15  # Runs once per hour on the :00 IST cycle
+XB_FAST_START = datetime(2026, 12, 12, 0, 0, tzinfo=IST)
+SHOULD_CHECK_XB = (now_ist >= XB_FAST_START) or (now_ist.minute < 15)
+
+# Error alert window: 9:00 AM <= IST < 11:55 PM (Ticket alerts still fire 24/7)
+ERROR_ALERT_ALLOWED = (9, 0) <= (now_ist.hour, now_ist.minute) < (23, 55)
 
 # URLs & Patterns
 RAKKI_DOOMSDAY_URL = "https://in.bookmyshow.com/cinemas/chennai/rakki-cinemas-omr-kelambakkam/buytickets/RAKK/20261217"
 PVR_CHENNAI_LIST_URL = "https://in.bookmyshow.com/cinemas-list/pvr/chennai/pvr"
-NEW_PXL_PATTERN = r"\bxb\b|xb\s*mall|padmavath[iy]"
+NEW_PXL_PATTERN = (
+    r"\bxb\b|xb\s*mall|padmavath[iy]|xavier|britto|"
+    r"velachery[^\n|]{0,25}p\[?xl\]?|p\[?xl\]?[^\n|]{0,25}velachery"
+)
 
 RAMAYANA_URL = "https://in.bookmyshow.com/cinemas/chennai/rakki-cinemas-omr-kelambakkam/buytickets/RAKK/20261208"
 RAMAYANA_DONE_FILE = "ramayana_done.txt"
@@ -31,6 +41,8 @@ BLOCK_PHRASES = [
     "enable javascript and cookies",
     "sorry, you have been blocked",
 ]
+
+run_errors = []
 
 
 def ring_phone(title, message, link):
@@ -45,6 +57,25 @@ def ring_phone(title, message, link):
         },
     )
     urllib.request.urlopen(req, timeout=15)
+
+
+def send_error_alert(errors):
+    summary = "\n".join(f"- {err}" for err in errors)[:450]
+    try:
+        req = urllib.request.Request(
+            f"https://ntfy.sh/{NTFY_TOPIC}",
+            data=f"Tracker hit an error/block (tap to inspect GitHub logs):\n{summary}".encode("utf-8"),
+            headers={
+                "Title": "TRACKER WARNING - CHECK LOGS",
+                "Priority": "default",
+                "Tags": "warning",
+                "Click": ACTIONS_URL,
+            },
+        )
+        urllib.request.urlopen(req, timeout=15)
+        print("Sent error warning notification to phone.")
+    except Exception as e:
+        print(f"Failed to send error alert via ntfy: {e}")
 
 
 def get_markdown_body(full_page):
@@ -71,8 +102,8 @@ def looks_blocked_or_empty(full_page):
 def fetch_page(target_url, keep_links=False):
     reader_url = f"https://r.jina.ai/{target_url}"
 
-    # 1. Free-tier token-saver headers (no X-Proxy / X-Engine / X-Remove-Selector)
-    # 2. Bare minimal headers fallback (exact setup that worked earlier)
+    # 1. Proven free-tier token-saver headers
+    # 2. Bare minimal headers fallback
     attempts = [
         (
             "standard",
@@ -99,7 +130,7 @@ def fetch_page(target_url, keep_links=False):
     for mode, headers in attempts:
         req = urllib.request.Request(reader_url, headers=headers)
         try:
-            page = urllib.request.urlopen(req, timeout=35).read().decode("utf-8", errors="ignore")
+            page = urllib.request.urlopen(req, timeout=50).read().decode("utf-8", errors="ignore")
             print(f"  -> [{mode}] Fetched ~{len(page) // 4} est. tokens ({len(page)} chars)")
             last_page = page
 
@@ -111,6 +142,9 @@ def fetch_page(target_url, keep_links=False):
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="ignore")[:300].replace("\n", " ")
             print(f"  -> [{mode}] HTTP {e.code} {e.reason}: {err_body}")
+            last_error = e
+        except Exception as e:
+            print(f"  -> [{mode}] Request failed: {e}")
             last_error = e
 
     if last_page:
@@ -151,7 +185,8 @@ if now_ist >= RAKKI_DOOMSDAY_START:
     try:
         full_page = fetch_page(RAKKI_DOOMSDAY_URL, keep_links=False)
         if looks_blocked_or_empty(full_page):
-            print("Rakki Doomsday check skipped — page was blocked/empty this cycle.")
+            print("Rakki Doomsday check failed — page was blocked/empty this cycle.")
+            run_errors.append("Rakki Doomsday: blocked/empty page")
         else:
             body = strip_bookmyshow_footer(get_markdown_body(full_page))
             idx = body.lower().find("doomsday")
@@ -167,19 +202,22 @@ if now_ist >= RAKKI_DOOMSDAY_START:
                 print("Doomsday not open at Rakki Cinemas yet (footer ignored).")
     except Exception as e:
         print(f"Doomsday check error for Rakki Cinemas (will retry next cycle): {e}")
+        run_errors.append(f"Rakki Doomsday: {e}")
 else:
     print("Skipping Rakki Cinemas Doomsday check (starts Dec 8 at 9:00 AM IST).")
 
 
 # ---------------------------------------------------------
-# 2. NEW UNLISTED PVR P[XL] (XB Mall, Velachery) — Every 1 hour
+# 2. NEW UNLISTED PVR P[XL] (XB Mall, Velachery)
+#    Hourly on :00 IST through Dec 11; every run starting Dec 12
 # ---------------------------------------------------------
-if IS_HOURLY_SLOT:
+if SHOULD_CHECK_XB:
     print("Checking BookMyShow Chennai PVR list for new P[XL] theater (XB Mall, Velachery)...")
     try:
         full_page = fetch_page(PVR_CHENNAI_LIST_URL, keep_links=False)
         if looks_blocked_or_empty(full_page):
-            print("XB Mall P[XL] check skipped — page was blocked/empty this cycle.")
+            print("XB Mall P[XL] check failed — page was blocked/empty this cycle.")
+            run_errors.append("XB Mall P[XL]: blocked/empty page")
         else:
             pvr_list_body = strip_bookmyshow_footer(
                 get_markdown_body(full_page),
@@ -198,8 +236,9 @@ if IS_HOURLY_SLOT:
                 print("New PVR P[XL] (XB Mall) is not listed on BookMyShow yet.")
     except Exception as e:
         print(f"New PVR P[XL] check error (will retry next cycle): {e}")
+        run_errors.append(f"XB Mall P[XL]: {e}")
 else:
-    print(f"Skipping XB Mall P[XL] check (runs once per hour on :00 IST; current minute is :{now_ist.minute:02d}).")
+    print(f"Skipping XB Mall P[XL] check (runs hourly on :00 IST until Dec 12; current minute is :{now_ist.minute:02d}).")
 
 
 # ---------------------------------------------------------
@@ -212,7 +251,8 @@ else:
     try:
         full_page = fetch_page(RAMAYANA_URL, keep_links=True)
         if looks_blocked_or_empty(full_page):
-            print("Ramayana check skipped — page was blocked/empty this cycle.")
+            print("Ramayana check failed — page was blocked/empty this cycle.")
+            run_errors.append("Ramayana Dec 8: blocked/empty page")
         else:
             url_source = get_url_source(full_page)
             ramayana_body = strip_bookmyshow_footer(get_markdown_body(full_page))
@@ -245,3 +285,16 @@ else:
                 )
     except Exception as e:
         print(f"Ramayana check error (will retry next cycle): {e}")
+        run_errors.append(f"Ramayana Dec 8: {e}")
+
+
+# ---------------------------------------------------------
+# 4. ERROR / BLOCK ALERTING (Only between 9:00 AM and 11:55 PM IST)
+# ---------------------------------------------------------
+if run_errors:
+    if ERROR_ALERT_ALLOWED:
+        send_error_alert(run_errors)
+    else:
+        print(
+            f"Errors occurred ({len(run_errors)}), but phone alert is muted during quiet hours (11:55 PM - 9:00 AM IST)."
+        )
