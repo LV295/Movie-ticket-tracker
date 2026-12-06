@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import os
 import re
+import urllib.error
 import urllib.request
 
 NTFY_TOPIC = os.environ["NTFY_TOPIC"]
@@ -69,33 +70,54 @@ def looks_blocked_or_empty(full_page):
 
 def fetch_page(target_url, keep_links=False):
     reader_url = f"https://r.jina.ai/{target_url}"
-    page = ""
 
-    # Try India proxy first; if BookMyShow blocks or returns an empty shell, retry with auto proxy
-    for proxy_mode in ("in", "auto"):
-        req = urllib.request.Request(
-            reader_url,
-            headers={
+    # 1. Free-tier token-saver headers (no X-Proxy / X-Engine / X-Remove-Selector)
+    # 2. Bare minimal headers fallback (exact setup that worked earlier)
+    attempts = [
+        (
+            "standard",
+            {
                 "Authorization": f"Bearer {JINA_API_KEY}",
                 "User-Agent": "Mozilla/5.0",
-                "X-Engine": "browser",
-                "X-Proxy": proxy_mode,
                 "X-No-Cache": "true",
-                "X-Timeout": "30",
                 "X-Retain-Images": "none",
                 "X-Retain-Links": "all" if keep_links else "text",
             },
-        )
-        page = urllib.request.urlopen(req, timeout=45).read().decode("utf-8", errors="ignore")
-        print(f"  -> [{proxy_mode} proxy] Fetched ~{len(page) // 4} est. tokens ({len(page)} chars)")
+        ),
+        (
+            "minimal",
+            {
+                "Authorization": f"Bearer {JINA_API_KEY}",
+                "User-Agent": "Mozilla/5.0",
+            },
+        ),
+    ]
 
-        if not looks_blocked_or_empty(page):
-            return page
+    last_page = ""
+    last_error = None
 
-        preview = get_markdown_body(page).strip()[:220].replace("\n", " ")
-        print(f"  -> WARNING: Short/blocked page with '{proxy_mode}' proxy. Preview: {preview}")
+    for mode, headers in attempts:
+        req = urllib.request.Request(reader_url, headers=headers)
+        try:
+            page = urllib.request.urlopen(req, timeout=35).read().decode("utf-8", errors="ignore")
+            print(f"  -> [{mode}] Fetched ~{len(page) // 4} est. tokens ({len(page)} chars)")
+            last_page = page
 
-    return page
+            if not looks_blocked_or_empty(page):
+                return page
+
+            preview = get_markdown_body(page).strip()[:250].replace("\n", " ")
+            print(f"  -> WARNING: Short/blocked page in '{mode}' mode. Preview: {preview}")
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="ignore")[:300].replace("\n", " ")
+            print(f"  -> [{mode}] HTTP {e.code} {e.reason}: {err_body}")
+            last_error = e
+
+    if last_page:
+        return last_page
+    if last_error:
+        raise last_error
+    return ""
 
 
 def strip_bookmyshow_footer(text, extra_markers=None):
